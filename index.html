@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>ATLAS – Autorisation</title>
+<style>
+  body{margin:0;background:#0b0d0e;color:#f4f6f5;font-family:system-ui,sans-serif}
+  main{max-width:26rem;margin:0 auto;padding:3rem 1rem}
+  p{line-height:1.5} .muted{color:#949c99}
+  input,button{box-sizing:border-box;width:100%;padding:.85rem;margin-top:.75rem;border-radius:.75rem;font-size:1rem;border:1px solid #2b3034;background:#15181a;color:inherit}
+  button.main{background:#3dff8b;color:#0b0d0e;font-weight:600;border:0}
+</style>
+</head>
+<body>
+<main>
+  <h1>ATLAS</h1>
+  <div id="view"><p class="muted">Chargement…</p></div>
+  <p id="msg" role="status" class="muted"></p>
+</main>
+<script type="module">
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+
+// Valeurs publiques. La session n'est pas conservée sur cette page.
+const db = createClient("https://dtynrjpcvdoyvdxnovfw.supabase.co", "sb_publishable_GF6tHTrM95enL2Zhe9PBNQ_KM8Sn4Ar",
+  { auth: { persistSession: false } });
+const id = new URLSearchParams(location.search).get("authorization_id");
+const view = document.getElementById("view");
+const msg = document.getElementById("msg");
+const TRUSTED = ["chatgpt.com", "chat.openai.com"];
+
+function el(tag, text, props = {}) {
+  const node = Object.assign(document.createElement(tag), props);
+  if (text) node.textContent = text;
+  return node;
+}
+const show = (...nodes) => { msg.textContent = ""; view.replaceChildren(...nodes); };
+
+function login() {
+  const form = el("form");
+  const email = el("input", "", { type: "email", placeholder: "E-mail", required: true, autocomplete: "username" });
+  const password = el("input", "", { type: "password", placeholder: "Mot de passe", required: true, autocomplete: "current-password" });
+  form.append(el("p", id ? "Connectez-vous à votre compte ATLAS." : "Connectez-vous pour gérer les accès accordés."),
+    email, password, el("button", "Se connecter", { className: "main" }));
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    msg.textContent = "Connexion…";
+    const { error } = await db.auth.signInWithPassword({ email: email.value.trim(), password: password.value });
+    if (error) { msg.textContent = "E-mail ou mot de passe incorrect."; return; }
+    id ? consent() : grants();
+  };
+  show(form);
+}
+
+async function consent() {
+  const { data, error } = await db.auth.oauth.getAuthorizationDetails(id);
+  if (error) return show(el("p", "Demande invalide ou expirée. Relancez la connexion depuis ChatGPT."));
+  const target = data.redirect_uri || data.redirect_url;
+  const host = new URL(target).hostname;
+  if (!TRUSTED.includes(host)) return show(el("p", `Accès refusé : ${host} n'est pas ChatGPT.`));
+  if (!("authorization_id" in data)) return location.assign(data.redirect_url);
+
+  const decide = async (approve) => {
+    msg.textContent = "Patientez…";
+    const call = approve ? "approveAuthorization" : "denyAuthorization";
+    const result = await db.auth.oauth[call](id, { skipBrowserRedirect: true });
+    if (result.error) { msg.textContent = "Échec. Relancez la connexion depuis ChatGPT."; return; }
+    location.assign(result.data.redirect_url);
+  };
+  show(
+    el("p", `« ${data.client.name} » (${host}) demande l'accès à votre compte ATLAS.`),
+    el("p", "Il pourra lire vos repas, objectifs et pesées, ajouter des repas et des pesées et modifier vos objectifs. La suppression lui est interdite.", { className: "muted" }),
+    el("button", "Autoriser", { className: "main", onclick: () => decide(true) }),
+    el("button", "Refuser", { onclick: () => decide(false) }),
+  );
+}
+
+async function grants() {
+  const { data, error } = await db.auth.oauth.listGrants();
+  if (error) return show(el("p", "Impossible de lire les accès."));
+  if (!data.length) return show(el("p", "Aucune application n'a accès à votre compte."));
+  show(...data.map((g) => el("button", `Retirer l'accès à ${g.client.name}`, {
+    onclick: async () => {
+      const { error } = await db.auth.oauth.revokeGrant({ clientId: g.client.id });
+      error ? (msg.textContent = "Échec du retrait.") : grants();
+    },
+  })));
+}
+
+login();
+</script>
+</body>
+</html>
